@@ -30,38 +30,38 @@ const jitter = (min, max) => min + Math.random() * (max - min);
 const CMP_RE = /h\.seznam\.cz|\/cmp\/|odvolat-souhlas/i;
 
 async function handleSeznamCmp(page) {
-  // Sreality občas PO načtení klientsky přesměruje na Seznam CMP mezistránku
-  // (h.seznam.cz / odvolat-souhlas). Tam stačí kliknout "Zpět na službu".
+  // Sreality klientsky přesměruje na h.seznam.cz CMP AŽ PO domcontentloaded,
+  // takže to musíme zachytit i po dobu 4 s od zavolání funkce.
   for (let attempt = 0; attempt < 4; attempt++) {
-    // Detekční okno: redirect může přijít až po goto. Čekáme max ~2,5 s, ale
-    // hned se utrhneme, jakmile je vidět buď CMP, nebo normální obsah (h1).
     let onCmp = false;
     const start = Date.now();
-    while (Date.now() - start < 2500) {
-      if (CMP_RE.test(page.url())) {
+    while (Date.now() - start < 4000) {
+      const currentUrl = page.url();
+      if (CMP_RE.test(currentUrl)) {
         onCmp = true;
         break;
       }
-      if (await page.locator('h1').first().isVisible().catch(() => false)) break; // běžná stránka
+      // Vyskočíme jen pokud jsme opravdu na sreality a h1 je vidět – jinak čekáme dál.
+      if (currentUrl.includes('sreality.cz') &&
+          await page.locator('h1').first().isVisible().catch(() => false)) break;
       await sleep(200);
     }
     if (!onCmp) return;
 
-    const btn = page
-      .locator(
-        'button[formaction="/cmp/zpet"], button[data-dot="leave"], button:has-text("Zpět na službu")'
-      )
-      .first();
+    console.log(`   ℹ️  CMP detekováno (${page.url()}), klikám "Zpět na službu"...`);
+
+    // <button type="submit" formaction="/cmp/zpet" data-dot="leave"> — přesné atributy z HTML.
+    const btn = page.locator('button[formaction="/cmp/zpet"], button[data-dot="leave"]').first();
     try {
-      await btn.waitFor({ state: 'visible', timeout: 5000 });
+      await btn.waitFor({ state: 'visible', timeout: 8000 });
       await Promise.all([
-        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {}),
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}),
         btn.click({ timeout: 5000 }),
       ]);
-      await sleep(600);
+      await sleep(800);
     } catch (e) {
-      console.log(`   ⚠️  CMP "Zpět na službu" se nepodařilo: ${e.message}`);
-      return;
+      console.log(`   ⚠️  CMP klik selhal (pokus ${attempt + 1}/4): ${e.message}`);
+      await sleep(800);
     }
   }
 }
@@ -205,6 +205,20 @@ function loadExisting(file) {
   return { seenUrls, seenEmails, count, fresh: false };
 }
 
+async function appendCsvLine(file, line) {
+  for (let i = 0; i < 10; i++) {
+    try {
+      fs.appendFileSync(file, line, 'utf8');
+      return;
+    } catch (e) {
+      if (e.code !== 'EBUSY' && e.code !== 'EACCES') throw e;
+      console.log(`   ⏳  CSV zamčen (Excel?), čekám… (pokus ${i + 1}/10)`);
+      await sleep(2000);
+    }
+  }
+  throw new Error(`CSV stále zamčen po 10 pokusech: ${file}`);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Hlavní běh
 // ─────────────────────────────────────────────────────────────────────────────
@@ -277,7 +291,7 @@ async function main() {
           console.log(`   [${i + 1}/${links.length}] duplicitní email, přeskočeno: ${rec.email}`);
         } else {
           if (rec.email) seenEmails.add(rec.email);
-          fs.appendFileSync(OUTPUT_CSV, recToCsv(rec) + '\n', 'utf8'); // ihned na disk
+          await appendCsvLine(OUTPUT_CSV, recToCsv(rec) + '\n');
           written++;
           console.log(`   [${i + 1}/${links.length}] ${tag}`);
         }
